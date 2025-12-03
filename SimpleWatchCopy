@@ -1,0 +1,82 @@
+# ================================================
+# PowerShell Folder Watcher - Copy (exclude .tmp) → Move to Completed
+# ================================================
+
+# === CONFIGURE THESE PATHS ===
+$SourceFolder      = "C:\WatchFolder"                     # Folder to monitor
+$DestinationFolder = "\\Server\Share\TargetFolder"        # Network path (UNC)
+$CompletedFolder   = Join-Path $SourceFolder "Completed"   # Local completed archive
+
+# How often to check (in milliseconds) - 1000 = 1 second
+$PollingIntervalMs = 2000
+
+# Ensure Completed folder exists
+if (-not (Test-Path $CompletedFolder)) {
+    New-Item -ItemType Directory -Path $CompletedFolder -Force | Out-Null
+}
+
+# Ensure destination network path exists and is reachable
+if (-not (Test-Path $DestinationFolder)) {
+    Write-Error "Destination path '$DestinationFolder' is not accessible or does not exist."
+    exit 1
+}
+
+Write-Host "Watching folder: $SourceFolder" -ForegroundColor Cyan
+Write-Host "Copying to:      $DestinationFolder" -ForegroundColor Cyan
+Write-Host "Completed →      $CompletedFolder" -ForegroundColor Cyan
+Write-Host "Polling every $(($PollingIntervalMs)/1000) seconds. Press Ctrl+C to stop.`n" -ForegroundColor Yellow
+
+# Track already processed files to avoid re-processing on startup
+$ProcessedFiles = @{}
+
+# Main loop
+while ($true) {
+    try {
+        # Get all files in source (except .tmp and those in Completed subfolder)
+        $Files = Get-ChildItem -Path $SourceFolder -File | Where-Object {
+            $_.Extension -ne ".tmp" -and $_.DirectoryName -notlike "*\Completed*"
+        }
+
+        foreach ($File in $Files) {
+            $SourcePath = $File.FullName
+            $DestPath   = Join-Path $DestinationFolder $File.Name
+            $CompletedPath = Join-Path $CompletedFolder $File.Name
+
+            # Skip if already processed (prevents duplicates)
+            if ($ProcessedFiles.ContainsKey($SourcePath)) { continue }
+
+            # Skip if file is currently locked (still being written)
+            try {
+                $FileStream = [System.IO.File]::Open($SourcePath, 'Open', 'Read', 'None')
+                $FileStream.Close()
+                $FileStream.Dispose()
+            }
+            catch {
+                # File is locked → probably still being written → skip this cycle
+                continue
+            }
+
+            Write-Host "Copying: $($File.Name)" -ForegroundColor Green
+
+            try {
+                Copy-Item -Path $SourcePath -Destination $DestPath -Force -ErrorAction Stop
+                Write-Host "  → Copied to network" -ForegroundColor Gray
+
+                # Only move after successful copy
+                Move-Item -Path $SourcePath -Destination $CompletedPath -Force
+                Write-Host "  → Moved to Completed" -ForegroundColor Gray
+
+                # Mark as processed
+                $ProcessedFiles[$SourcePath] = $true
+            }
+            catch {
+                Write-Warning "Failed to copy $($File.Name): $($_.Exception.Message)"
+            }
+        }
+    }
+    catch {
+        Write-Warning "Error in watch loop: $($_.Exception.Message)"
+    }
+
+    Start-Sleep -Milliseconds $PollingIntervalMs
+}
