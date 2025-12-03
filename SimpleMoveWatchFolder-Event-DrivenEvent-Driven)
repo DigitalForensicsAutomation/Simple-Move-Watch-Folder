@@ -1,0 +1,49 @@
+# === EVENT-DRIVEN VERSION (Recommended for performance) ===
+$SourceFolder      = "C:\WatchFolder"
+$DestinationFolder = "\\Server\Share\TargetFolder"
+$CompletedFolder   = Join-Path $SourceFolder "Completed"
+
+if (-not (Test-Path $CompletedFolder)) { New-Item -ItemType Directory -Path $CompletedFolder -Force | Out-Null }
+
+$watcher = New-Object System.IO.FileSystemWatcher
+$watcher.Path = $SourceFolder
+$watcher.Filter = "*.*"
+$watcher.IncludeSubdirectories = $false
+$watcher.EnableRaisingEvents = $true
+
+$action = {
+    $path = $Event.SourceEventArgs.FullPath
+    $name = $Event.SourceEventArgs.Name
+    $changeType = $Event.SourceEventArgs.ChangeType
+
+    if ($name -like "*.tmp") { return }
+
+    $fileInfo = [System.IO.FileInfo]$path
+
+    # Wait a moment for file to be fully written
+    Start-Sleep -Milliseconds 500
+
+    # Wait until file is no longer locked
+    do {
+        try {
+            $stream = $fileInfo.Open([System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $stream.Close()
+            $locked = $false
+        }
+        catch { Start-Sleep -Milliseconds 500; $locked = $true }
+    } while ($locked)
+
+    $destPath = Join-Path $DestinationFolder $name
+    $completedPath = Join-Path $CompletedFolder $name
+
+    Write-Host "Detected & Copying: $name" -ForegroundColor Green
+    Copy-Item -Path $path -Destination $destPath -Force
+    Move-Item -Path $path -Destination $completedPath -Force
+    Write-Host "  → Done: $name" -ForegroundColor Gray
+}
+
+Register-ObjectEvent $watcher "Created" -Action $action
+Register-ObjectEvent $watcher "Changed" -Action $action  # Catches when file is fully written
+
+Write-Host "FileSystemWatcher started. Monitoring $SourceFolder ... (Ctrl+C to stop)" -ForegroundColor Cyan
+while ($true) { Start-Sleep -Hours 1 }
